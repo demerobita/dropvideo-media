@@ -1,6 +1,6 @@
 import http from "node:http";
 import path from "node:path";
-import { createReadStream, createWriteStream, writeFileSync, mkdirSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdtemp, rm, stat, readdir } from "node:fs/promises";
@@ -42,6 +42,9 @@ const OPTION_PATTERN = /^(v-best|v-\d{3,4}|a-best)$/;
 const YT_DLP_PROXY = String(process.env.YTDLP_PROXY || "").trim();
 const YT_DLP_IMPERSONATE = String(process.env.YTDLP_IMPERSONATE || "").trim();
 const YT_DLP_COOKIES_PATH = (() => {
+  for (const secretPath of ["/etc/secrets/cookies.txt", "/app/cookies.txt"]) {
+    if (existsSync(secretPath)) return secretPath;
+  }
   const raw = process.env.YTDLP_COOKIES_B64
     ? Buffer.from(process.env.YTDLP_COOKIES_B64, "base64").toString("utf8")
     : String(process.env.YTDLP_COOKIES || "");
