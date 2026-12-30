@@ -1,6 +1,6 @@
 import http from "node:http";
 import path from "node:path";
-import { createReadStream, createWriteStream, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdtemp, rm, stat, readdir } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { lookup } from "node:dns/promises";
 import { Readable } from "node:stream";
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const PORT = Number(process.env.PORT || 7860);
 const TOKEN = String(process.env.MEDIA_SERVICE_TOKEN || "");
 const MAX_SOURCE_MB = Number(process.env.MAX_SOURCE_MB || 1000);
@@ -42,31 +42,46 @@ const OPTION_PATTERN = /^(v-best|v-\d{3,4}|a-best)$/;
 const YT_DLP_PROXY = String(process.env.YTDLP_PROXY || "").trim();
 const YT_DLP_IMPERSONATE = String(process.env.YTDLP_IMPERSONATE || "").trim();
 const YT_DLP_COOKIES_PATH = (() => {
+  let raw = "";
   for (const secretPath of ["/etc/secrets/cookies.txt", "/app/cookies.txt"]) {
-    if (existsSync(secretPath)) return secretPath;
+    if (existsSync(secretPath)) {
+      try { raw = readFileSync(secretPath, "utf8"); break; } catch { /* ignore */ }
+    }
   }
-  const raw = process.env.YTDLP_COOKIES_B64
-    ? Buffer.from(process.env.YTDLP_COOKIES_B64, "base64").toString("utf8")
-    : String(process.env.YTDLP_COOKIES || "");
-  if (!raw.trim()) return "";
+  if (!raw && process.env.YTDLP_COOKIES_B64) {
+    try { raw = Buffer.from(process.env.YTDLP_COOKIES_B64, "base64").toString("utf8"); } catch { raw = ""; }
+  }
+  if (!raw && process.env.YTDLP_COOKIES) {
+    raw = String(process.env.YTDLP_COOKIES);
+  }
+  raw = raw.replace(/\r\n/g, "\n").trim();
+  if (!raw || !raw.includes("\t")) return "";
   try {
     mkdirSync("/tmp/dropvideo", { recursive: true });
     const file = "/tmp/dropvideo/cookies.txt";
-    writeFileSync(file, raw, { mode: 0o600 });
+    writeFileSync(file, `${raw}\n`, { mode: 0o600 });
     return file;
   } catch {
     return "";
   }
 })();
 
-const YT_DLP_JS_ARGS = [
-  "--js-runtimes", "node",
-  "--remote-components", "ejs:github",
-  "--extractor-args", "youtube:player_client=android_vr,tv,web",
-  ...(YT_DLP_PROXY ? ["--proxy", YT_DLP_PROXY] : []),
-  ...(YT_DLP_COOKIES_PATH ? ["--cookies", YT_DLP_COOKIES_PATH] : []),
-  ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
-];
+function ytDlpArgsFor(urlOrHost) {
+  let host = "";
+  try { host = new URL(urlOrHost).hostname.toLowerCase(); } catch { host = String(urlOrHost || "").toLowerCase(); }
+  const isYouTube = platformOf(host) === "youtube";
+  const args = [
+    "--js-runtimes", "node",
+    "--remote-components", "ejs:github",
+    ...(YT_DLP_PROXY ? ["--proxy", YT_DLP_PROXY] : []),
+    ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
+  ];
+  if (isYouTube) {
+    args.push("--extractor-args", "youtube:player_client=android_vr,tv,web");
+    if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
+  }
+  return args;
+}
 const jobs = new Map();
 const previewCache = new Map();
 const streamInfoCache = new Map();
@@ -222,12 +237,14 @@ function containerOf(formatName, kind) {
 async function ytDlpJson(url) {
   const { code, stdout, stderr } = await runProcess(
     "yt-dlp",
-    [...YT_DLP_JS_ARGS, "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
+    [...ytDlpArgsFor(url), "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
     { timeoutMs: 75000, maxBytes: 12 * 1024 * 1024 },
   );
   if (code !== 0) {
     const detail = /ERROR:\s*(.+)/.exec(stderr || "");
-    throw new HttpError(422, "platform_unavailable", detail ? `The source refused this page: ${detail[1].slice(0, 160)}` : "This page couldn't be read by the extractor.");
+    const tail = String(stderr || "").trim().split(/\r?\n/).pop() || "";
+    const msg = detail ? detail[1].slice(0, 160) : tail.slice(0, 160);
+    throw new HttpError(422, "platform_unavailable", msg ? `The source refused this page: ${msg}` : "This page couldn't be read by the extractor.");
   }
   try { return JSON.parse(stdout); } catch { throw new HttpError(502, "service_error", "The extractor returned an unreadable response."); }
 }
@@ -257,7 +274,7 @@ async function resolvePreviewUrl(url) {
   if (platform) {
     const { code, stdout } = await runProcess(
       "yt-dlp",
-      [...YT_DLP_JS_ARGS, "-g", "-f", "b[height<=360][ext=mp4]/b[height<=480][ext=mp4]/b[ext=mp4]/b", "--no-playlist", "--no-warnings", "--socket-timeout", "15", url.href],
+      [...ytDlpArgsFor(url.href), "-g", "-f", "b[height<=360][ext=mp4]/b[height<=480][ext=mp4]/b[ext=mp4]/b", "--no-playlist", "--no-warnings", "--socket-timeout", "15", url.href],
       { timeoutMs: 30000 },
     );
     const first = stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
@@ -285,7 +302,7 @@ async function resolveStreamInfo(url, optionId) {
   const selector = selectorFor(optionId);
   const { code, stdout } = await runProcess(
     "yt-dlp",
-    [...YT_DLP_JS_ARGS, "-j", "-f", selector, "--no-playlist", "--no-warnings", "--socket-timeout", "15", url.href],
+    [...ytDlpArgsFor(url.href), "-j", "-f", selector, "--no-playlist", "--no-warnings", "--socket-timeout", "15", url.href],
     { timeoutMs: 35000, maxBytes: 8 * 1024 * 1024 },
   );
   if (code !== 0 || !stdout.trim()) throw new HttpError(422, "stream_unavailable", "Could not resolve stream URLs.");
@@ -423,7 +440,7 @@ async function processJob(job) {
     let input;
     if (job.platform) {
       const selector = selectorFor(job.optionId);
-      const args = [...YT_DLP_JS_ARGS, "--no-playlist", "--no-warnings", "--newline", "--no-part", "-f", selector, "-o", path.join(job.dir, "source.%(ext)s")];
+      const args = [...ytDlpArgsFor(job.url), "--no-playlist", "--no-warnings", "--newline", "--no-part", "-f", selector, "-o", path.join(job.dir, "source.%(ext)s")];
       if (job.optionId === "a-best") args.push("-x", "--audio-format", "m4a");
       args.push(job.url);
       const { code, stderr } = await runProcess("yt-dlp", args, {
@@ -539,6 +556,7 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === "/v1/health" && request.method === "GET") {
     json(response, 200, {
       ok: true, version: VERSION, engine: `ffmpeg+${ytDlpAvailable ? "yt-dlp" : "none"}`,
+      cookiesLoaded: Boolean(YT_DLP_COOKIES_PATH),
       capabilities: { trim: true, platformSources: ytDlpAvailable, platforms: [...ENABLED_PLATFORMS], formats: ["mp4", "webm", "mkv", "m4a", "mp3"] },
       limits: { maxSourceMb: MAX_SOURCE_MB, maxOutputMb: MAX_OUTPUT_MB, maxDurationSeconds: MAX_DURATION_SECONDS, maxConcurrentJobs: MAX_CONCURRENT_JOBS },
     });
