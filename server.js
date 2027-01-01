@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { lookup } from "node:dns/promises";
 import { Readable } from "node:stream";
 
-const VERSION = "1.1.2";
+const VERSION = "1.1.3";
 const PORT = Number(process.env.PORT || 7860);
 const TOKEN = String(process.env.MEDIA_SERVICE_TOKEN || "");
 const MAX_SOURCE_MB = Number(process.env.MAX_SOURCE_MB || 1000);
@@ -77,9 +77,10 @@ function ytDlpArgsFor(urlOrHost) {
     ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
   ];
   if (isYouTube) {
-    // Let the installed yt-dlp release choose its maintained default clients.
-    // Explicit client lists age quickly and can expose formats that the chosen
-    // client cannot actually download.
+    // mweb can use the bundled bgutil provider to obtain per-video PO tokens;
+    // tv and web_safari remain fallbacks when a source/client does not work.
+    args.push("--extractor-args", "youtube:player_client=mweb,tv,web_safari");
+    args.push("--extractor-args", "youtubepot-bgutilscript:server_home=/opt/bgutil-ytdlp-pot-provider/server");
     if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
   }
   return args;

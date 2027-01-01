@@ -8,10 +8,16 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
     ffmpeg \
+    git \
     python3 \
     python3-pip \
   && rm -rf /var/lib/apt/lists/* \
-  && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default,curl-cffi]"
+  && pip3 install --no-cache-dir --break-system-packages -U "yt-dlp[default,curl-cffi]" "bgutil-ytdlp-pot-provider==2.0.2" \
+  && git clone --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-ytdlp-pot-provider \
+  && cd /opt/bgutil-ytdlp-pot-provider/server \
+  && npm ci \
+  && npm exec -- tsc \
+  && npm prune --omit=dev
 
 WORKDIR /app
 COPY package.json ./
