@@ -79,7 +79,7 @@ function ytDlpArgsFor(urlOrHost) {
   if (isYouTube) {
     // The android_vr client tends to expose only low resolutions. Prefer web
     // clients with adaptive formats so 1080p and 1440p remain selectable.
-    args.push("--extractor-args", "youtube:player_client=web,web_safari,tv");
+    args.push("--extractor-args", "youtube:player_client=web_safari,web,web_creator,tv");
     if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
   }
   return args;
@@ -339,7 +339,7 @@ async function resolveStreamInfo(url, optionId) {
 function platformOptions(info) {
   const formats = Array.isArray(info.formats) ? info.formats : [];
   const heights = [...new Set(formats.filter((f) => f.vcodec && f.vcodec !== "none" && Number(f.height) > 0).map((f) => Number(f.height)))].sort((a, b) => b - a);
-  const options = [{ id: "v-best", label: "Best quality · MP4", resolution: null, container: "MP4", kind: "video", sizeBytes: null }];
+  const options = [];
   for (const [height, label] of [[2160, "4K (2160p)"], [1440, "2K (1440p)"], [1080, "1080p"], [720, "720p"], [480, "480p"], [360, "360p"]]) {
     // Offer the standard cap when the source has video at or above that tier.
     if (!heights.some((available) => available >= height)) continue;
