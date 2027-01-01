@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { lookup } from "node:dns/promises";
 import { Readable } from "node:stream";
 
-const VERSION = "1.1.1";
+const VERSION = "1.1.2";
 const PORT = Number(process.env.PORT || 7860);
 const TOKEN = String(process.env.MEDIA_SERVICE_TOKEN || "");
 const MAX_SOURCE_MB = Number(process.env.MAX_SOURCE_MB || 1000);
@@ -77,9 +77,9 @@ function ytDlpArgsFor(urlOrHost) {
     ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
   ];
   if (isYouTube) {
-    // The android_vr client tends to expose only low resolutions. Prefer web
-    // clients with adaptive formats so 1080p and 1440p remain selectable.
-    args.push("--extractor-args", "youtube:player_client=web_safari,web,web_creator,tv");
+    // Let the installed yt-dlp release choose its maintained default clients.
+    // Explicit client lists age quickly and can expose formats that the chosen
+    // client cannot actually download.
     if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
   }
   return args;
@@ -341,9 +341,9 @@ function platformOptions(info) {
   const heights = [...new Set(formats.filter((f) => f.vcodec && f.vcodec !== "none" && Number(f.height) > 0).map((f) => Number(f.height)))].sort((a, b) => b - a);
   const options = [];
   for (const [height, label] of [[1440, "2K (1440p)"], [1080, "1080p"], [720, "720p"], [480, "480p"], [360, "360p"]]) {
-    // Keep the standard choices visible. yt-dlp applies the cap at download
-    // time and selects the highest real source format at or below it.
-    options.push({ id: `v-${height}`, label: `${label} · MP4`, resolution: `${height}p`, container: "MP4", kind: "video", sizeBytes: null });
+    // Only advertise exact source heights: the download selector also requires
+    // the exact tier so the displayed quality always matches the output.
+    if (heights.includes(height)) options.push({ id: `v-${height}`, label: `${label} · MP4`, resolution: `${height}p`, container: "MP4", kind: "video", sizeBytes: null });
   }
   options.push({ id: "a-best", label: "MP3 · Audio only", resolution: null, container: "MP3", kind: "audio", sizeBytes: null });
   return options.slice(0, 8);
