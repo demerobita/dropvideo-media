@@ -85,6 +85,7 @@ function ytDlpArgsFor(urlOrHost) {
 const jobs = new Map();
 const previewCache = new Map();
 const streamInfoCache = new Map();
+const analyzeCache = new Map();
 let activeJobs = 0;
 let ytDlpAvailable = false;
 
@@ -335,17 +336,10 @@ async function resolveStreamInfo(url, optionId) {
 function platformOptions(info) {
   const formats = Array.isArray(info.formats) ? info.formats : [];
   const heights = [...new Set(formats.filter((f) => f.vcodec && f.vcodec !== "none" && Number(f.height) > 0).map((f) => Number(f.height)))].sort((a, b) => b - a);
-  const options = [{ id: "v-best", label: "Best available", resolution: heights[0] ? `${heights[0]}p` : null, container: "MP4", kind: "video", sizeBytes: null }];
-  for (const height of heights.slice(0, 6)) {
-    if (height === heights[0]) continue;
-    options.push({
-      id: `v-${height}`,
-      label: height === 1440 ? "1440p (2K)" : height === 2160 ? "2160p (4K)" : `${height}p`,
-      resolution: `${height}p`,
-      container: "MP4",
-      kind: "video",
-      sizeBytes: null,
-    });
+  const options = [{ id: "v-best", label: "Best available", resolution: null, container: "MP4", kind: "video", sizeBytes: null }];
+  for (const [height, label] of [[1440, "2K (1440p)"], [1080, "1080p"], [720, "720p"], [480, "480p"], [360, "360p"]]) {
+    if (heights[0] < height) continue;
+    options.push({ id: `v-${height}`, label, resolution: `${height}p`, container: "MP4", kind: "video", sizeBytes: null });
   }
   options.push({ id: "a-best", label: "Audio only", resolution: null, container: "M4A", kind: "audio", sizeBytes: null });
   return options.slice(0, 8);
@@ -490,17 +484,22 @@ async function analyze(url) {
   if (platform) {
     if (!ENABLED_PLATFORMS.has(platform)) throw new HttpError(422, "platform_disabled", `${platform} extraction isn't enabled on this service.`);
     if (!ytDlpAvailable) throw new HttpError(503, "platform_unavailable", "The platform extractor isn't installed on this service.");
+    const cached = analyzeCache.get(url.href);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
     const info = await ytDlpJson(url.href);
     if (info.is_live) throw new HttpError(422, "live_unsupported", "Live streams can't be saved while they're running.");
     const previewUrl = pickPreviewFormatUrl(info);
     if (previewUrl) cachePreviewUrl(url.href, previewUrl);
     const options = platformOptions(info);
-    return {
+    const data = {
       url: url.href, title: String(info.title || "Untitled media").slice(0, 160), sourceHost: url.hostname.replace(/^www\./, ""),
       contentType: "video/mp4", kind: "video", container: "mp4", durationSeconds: Number(info.duration) || null,
       sizeBytes: Number(info.filesize_approx) || null, acceptRanges: false, platform,
       thumbnail: typeof info.thumbnail === "string" ? info.thumbnail : null, options, best: options[0].id,
     };
+    analyzeCache.set(url.href, { data, expiresAt: Date.now() + 5 * 60000 });
+    if (analyzeCache.size > 100) analyzeCache.delete(analyzeCache.keys().next().value);
+    return data;
   }
   const info = await probe(url.href);
   if (!info.kind) throw new HttpError(422, "unsupported_media", "This link isn't a video or audio file.");
