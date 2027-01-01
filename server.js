@@ -77,7 +77,9 @@ function ytDlpArgsFor(urlOrHost) {
     ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
   ];
   if (isYouTube) {
-    args.push("--extractor-args", "youtube:player_client=android_vr,tv,web");
+    // The android_vr client tends to expose only low resolutions. Prefer web
+    // clients with adaptive formats so 1080p and 1440p remain selectable.
+    args.push("--extractor-args", "youtube:player_client=web,web_safari,tv");
     if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
   }
   return args;
@@ -291,8 +293,9 @@ function selectorFor(optionId) {
   if (optionId === "v-best") return "bv*+ba/b";
   if (optionId === "a-best") return "ba[acodec^=mp4a]/ba/b";
   const height = Number(optionId.slice(2));
-  if (height > 1080) return `bv*[height=${height}]+ba/bv*[height<=${height}]+ba/b[height<=${height}]/b`;
-  return `bv*[height<=${height}][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=${height}][vcodec^=avc1]+ba/bv*[height<=${height}]+ba/b[height<=${height}]/b`;
+  // Match the chosen cap rather than requiring an exact rendition. YouTube
+  // often exposes nearby heights (e.g. 1080/1440) through adaptive formats.
+  return `bv*[height<=${height}]+ba/b[height<=${height}]/b`;
 }
 
 async function resolveStreamInfo(url, optionId) {
@@ -336,9 +339,10 @@ async function resolveStreamInfo(url, optionId) {
 function platformOptions(info) {
   const formats = Array.isArray(info.formats) ? info.formats : [];
   const heights = [...new Set(formats.filter((f) => f.vcodec && f.vcodec !== "none" && Number(f.height) > 0).map((f) => Number(f.height)))].sort((a, b) => b - a);
-  const options = [{ id: "v-best", label: "Best available · MP4", resolution: null, container: "MP4", kind: "video", sizeBytes: null }];
+  const options = [{ id: "v-best", label: "Best quality · MP4", resolution: null, container: "MP4", kind: "video", sizeBytes: null }];
   for (const [height, label] of [[2160, "4K (2160p)"], [1440, "2K (1440p)"], [1080, "1080p"], [720, "720p"], [480, "480p"], [360, "360p"]]) {
-    if (heights[0] < height) continue;
+    // Offer the standard cap when the source has video at or above that tier.
+    if (!heights.some((available) => available >= height)) continue;
     options.push({ id: `v-${height}`, label: `${label} · MP4`, resolution: `${height}p`, container: "MP4", kind: "video", sizeBytes: null });
   }
   options.push({ id: "a-best", label: "MP3 · Audio only", resolution: null, container: "MP3", kind: "audio", sizeBytes: null });
