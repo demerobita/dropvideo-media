@@ -341,8 +341,8 @@ function platformOptions(info) {
   const heights = [...new Set(formats.filter((f) => f.vcodec && f.vcodec !== "none" && Number(f.height) > 0).map((f) => Number(f.height)))].sort((a, b) => b - a);
   const options = [];
   for (const [height, label] of [[2160, "4K (2160p)"], [1440, "2K (1440p)"], [1080, "1080p"], [720, "720p"], [480, "480p"], [360, "360p"]]) {
-    // Offer the standard cap when the source has video at or above that tier.
-    if (!heights.some((available) => available >= height)) continue;
+    // Keep the standard choices visible. yt-dlp applies the cap at download
+    // time and selects the highest real source format at or below it.
     options.push({ id: `v-${height}`, label: `${label} · MP4`, resolution: `${height}p`, container: "MP4", kind: "video", sizeBytes: null });
   }
   options.push({ id: "a-best", label: "MP3 · Audio only", resolution: null, container: "MP3", kind: "audio", sizeBytes: null });
