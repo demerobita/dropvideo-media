@@ -336,12 +336,12 @@ async function resolveStreamInfo(url, optionId) {
 function platformOptions(info) {
   const formats = Array.isArray(info.formats) ? info.formats : [];
   const heights = [...new Set(formats.filter((f) => f.vcodec && f.vcodec !== "none" && Number(f.height) > 0).map((f) => Number(f.height)))].sort((a, b) => b - a);
-  const options = [{ id: "v-best", label: "Best available", resolution: null, container: "MP4", kind: "video", sizeBytes: null }];
-  for (const [height, label] of [[1440, "2K (1440p)"], [1080, "1080p"], [720, "720p"], [480, "480p"], [360, "360p"]]) {
+  const options = [{ id: "v-best", label: "Best available · MP4", resolution: null, container: "MP4", kind: "video", sizeBytes: null }];
+  for (const [height, label] of [[2160, "4K (2160p)"], [1440, "2K (1440p)"], [1080, "1080p"], [720, "720p"], [480, "480p"], [360, "360p"]]) {
     if (heights[0] < height) continue;
-    options.push({ id: `v-${height}`, label, resolution: `${height}p`, container: "MP4", kind: "video", sizeBytes: null });
+    options.push({ id: `v-${height}`, label: `${label} · MP4`, resolution: `${height}p`, container: "MP4", kind: "video", sizeBytes: null });
   }
-  options.push({ id: "a-best", label: "Audio only", resolution: null, container: "M4A", kind: "audio", sizeBytes: null });
+  options.push({ id: "a-best", label: "MP3 · Audio only", resolution: null, container: "MP3", kind: "audio", sizeBytes: null });
   return options.slice(0, 8);
 }
 
@@ -401,14 +401,14 @@ async function downloadDirect(url, dir, onProgress) {
 }
 
 async function transcode({ input, dir, kind, trim, videoCodec, height, onProgress }) {
-  const extension = kind === "audio" ? "m4a" : "mp4";
+  const extension = kind === "audio" ? "mp3" : "mp4";
   const output = path.join(dir, `output.${extension}`);
   const isHighRes = Number(height) > 1080;
   const buildArgs = (copyVideo) => {
     const args = ["-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats"];
     if (trim) args.push("-ss", trim.start.toFixed(3), "-i", input, "-t", (trim.end - trim.start).toFixed(3));
     else args.push("-i", input);
-    if (kind === "audio") args.push("-vn", "-c:a", "aac", "-b:a", "192k");
+    if (kind === "audio") args.push("-vn", "-c:a", "libmp3lame", "-b:a", "192k");
     else if (copyVideo) args.push("-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart");
     else args.push("-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", isHighRes ? "ultrafast" : "veryfast", "-crf", isHighRes ? "22" : "21", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart");
     args.push(output);
@@ -435,7 +435,7 @@ async function processJob(job) {
     if (job.platform) {
       const selector = selectorFor(job.optionId);
       const args = [...ytDlpArgsFor(job.url), "--no-playlist", "--no-warnings", "--newline", "--no-part", "-f", selector, "-o", path.join(job.dir, "source.%(ext)s")];
-      if (job.optionId === "a-best") args.push("-x", "--audio-format", "m4a");
+      if (job.optionId === "a-best") args.push("-x", "--audio-format", "mp3");
       args.push(job.url);
       const { code, stderr } = await runProcess("yt-dlp", args, {
         timeoutMs: 10 * 60000,
@@ -468,7 +468,7 @@ async function processJob(job) {
     if (size > MAX_OUTPUT_MB * 1024 * 1024) throw new HttpError(413, "too_large", `The prepared file is larger than the site's download limit (${MAX_OUTPUT_MB} MB).`);
     job.outputPath = output; job.sizeBytes = size; job.durationSeconds = info.durationSeconds;
     job.container = path.extname(output).slice(1) || "mp4";
-    job.contentType = job.kind === "audio" ? "audio/mp4" : "video/mp4";
+    job.contentType = job.kind === "audio" ? "audio/mpeg" : "video/mp4";
     job.fileName = `dropvideo-${job.id.slice(0, 8)}.${job.container}`;
     job.status = "complete"; job.stage = "Ready"; job.progress = 100;
   } catch (error) {
