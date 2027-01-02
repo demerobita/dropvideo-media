@@ -287,7 +287,7 @@ async function ytDlpJson(url) {
   );
   let { code, stdout, stderr } = await runAnalyze();
   logYtDlpDiagnostics(stderr, "analyze");
-  if (code !== 0 && /Requested format is not available/i.test(stderr || "")) {
+  if (code !== 0 && /Requested format is not available|No player URL available/i.test(stderr || "")) {
     ({ code, stdout, stderr } = await runAnalyze({ skipCookies: true, playerClients: "android_vr,ios,tv_simply" }));
     logYtDlpDiagnostics(stderr, "analyze-fallback");
   }
@@ -511,7 +511,7 @@ async function processJob(job) {
       };
       let { code, stderr } = await runDownload();
       logYtDlpDiagnostics(stderr, "download");
-      if (code !== 0 && /Requested format is not available/i.test(stderr || "")) {
+      if (code !== 0 && /Requested format is not available|No player URL available/i.test(stderr || "")) {
         ({ code, stderr } = await runDownload({ skipCookies: true, playerClients: "android_vr,ios,tv_simply" }));
         logYtDlpDiagnostics(stderr, "download-fallback");
       }
