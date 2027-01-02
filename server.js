@@ -280,12 +280,17 @@ function containerOf(formatName, kind) {
 }
 
 async function ytDlpJson(url) {
-  const { code, stdout, stderr } = await runProcess(
+  const runAnalyze = (extraArgs = []) => runProcess(
     "yt-dlp",
-    [...ytDlpArgsFor(url), "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
+    [...ytDlpArgsFor(url), ...extraArgs, "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
     { timeoutMs: 75000, maxBytes: 12 * 1024 * 1024 },
   );
+  let { code, stdout, stderr } = await runAnalyze();
   logYtDlpDiagnostics(stderr, "analyze");
+  if (code !== 0 && /Requested format is not available/i.test(stderr || "")) {
+    ({ code, stdout, stderr } = await runAnalyze(["--extractor-args", "youtube:player_client=android_vr,web,tv,mweb"]));
+    logYtDlpDiagnostics(stderr, "analyze-fallback");
+  }
   if (code !== 0) {
     const detail = /ERROR:\s*(.+)/.exec(stderr || "");
     const tail = String(stderr || "").trim().split(/\r?\n/).pop() || "";
