@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { lookup } from "node:dns/promises";
 import { Readable } from "node:stream";
 
-const VERSION = "1.1.3";
+const VERSION = "1.1.4";
 const PORT = Number(process.env.PORT || 7860);
 const TOKEN = String(process.env.MEDIA_SERVICE_TOKEN || "");
 const MAX_SOURCE_MB = Number(process.env.MAX_SOURCE_MB || 1000);
@@ -41,6 +41,9 @@ const ENABLED_PLATFORMS = new Set(
 const OPTION_PATTERN = /^(v-best|v-\d{3,4}|a-best)$/;
 const YT_DLP_PROXY = String(process.env.YTDLP_PROXY || "").trim();
 const YT_DLP_IMPERSONATE = String(process.env.YTDLP_IMPERSONATE || "").trim();
+const YT_DLP_VERBOSE = /^(1|true|yes)$/i.test(String(process.env.YTDLP_VERBOSE || ""));
+const YT_DLP_YOUTUBE_CLIENTS = String(process.env.YTDLP_YOUTUBE_CLIENTS || "mweb,tv,web_safari")
+  .split(",").map((client) => client.trim().toLowerCase()).filter((client) => /^[a-z0-9_]+$/.test(client));
 const YT_DLP_COOKIES_PATH = (() => {
   let raw = "";
   for (const secretPath of ["/etc/secrets/cookies.txt", "/app/cookies.txt"]) {
@@ -71,15 +74,17 @@ function ytDlpArgsFor(urlOrHost) {
   try { host = new URL(urlOrHost).hostname.toLowerCase(); } catch { host = String(urlOrHost || "").toLowerCase(); }
   const isYouTube = platformOf(host) === "youtube";
   const args = [
+    "--ignore-config",
     "--js-runtimes", "node",
     "--remote-components", "ejs:github",
+    ...(YT_DLP_VERBOSE ? ["--verbose"] : []),
     ...(YT_DLP_PROXY ? ["--proxy", YT_DLP_PROXY] : []),
     ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
   ];
   if (isYouTube) {
     // mweb can use the bundled bgutil provider to obtain per-video PO tokens;
     // tv and web_safari remain fallbacks when a source/client does not work.
-    args.push("--extractor-args", "youtube:player_client=mweb,tv,web_safari");
+    args.push("--extractor-args", `youtube:player_client=${YT_DLP_YOUTUBE_CLIENTS.join(",") || "mweb,tv,web_safari"}`);
     args.push("--extractor-args", "youtubepot-bgutilscript:server_home=/opt/bgutil-ytdlp-pot-provider/server");
     if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
   }
@@ -91,6 +96,19 @@ const streamInfoCache = new Map();
 const analyzeCache = new Map();
 let activeJobs = 0;
 let ytDlpAvailable = false;
+let ytDlpVersion = null;
+
+function logYtDlpDiagnostics(stderr, context) {
+  if (!YT_DLP_VERBOSE) return;
+  const lines = String(stderr || "").split(/\r?\n/);
+  const safeLines = lines.filter((line) =>
+    /PO Token Providers:|Generating a (?:gvs|player) PO Token|PO Token Provider .*?(?:success|failed|error)|Requested format is not available|Sign in to confirm|HTTP Error 429|HTTP Error 403|nsig extraction failed/i.test(line));
+  for (const line of safeLines.slice(-12)) {
+    // Keep only fixed diagnostic phrases; never echo URLs, cookies, headers, or token values.
+    const safe = line.match(/(?:PO Token Providers:.*|Generating a (?:gvs|player) PO Token for [a-z0-9_ -]+ via [a-z0-9_.-]+|PO Token Provider [a-z0-9_.-]+ (?:success|failed|error)|Requested format is not available|Sign in to confirm|HTTP Error (?:429|403)|nsig extraction failed)/i)?.[0];
+    if (safe) console.log(`[yt-dlp:${context}] ${safe.slice(0, 240)}`);
+  }
+}
 
 class HttpError extends Error {
   constructor(status, code, message) {
@@ -244,6 +262,7 @@ async function ytDlpJson(url) {
     [...ytDlpArgsFor(url), "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
     { timeoutMs: 75000, maxBytes: 12 * 1024 * 1024 },
   );
+  logYtDlpDiagnostics(stderr, "analyze");
   if (code !== 0) {
     const detail = /ERROR:\s*(.+)/.exec(stderr || "");
     const tail = String(stderr || "").trim().split(/\r?\n/).pop() || "";
@@ -446,6 +465,7 @@ async function processJob(job) {
         timeoutMs: 10 * 60000,
         onLine: (line) => { const m = /\[download\]\s+(\d+(?:\.\d+)?)%/.exec(line); if (m) { job.progress = 12 + Math.min(1, Number(m[1]) / 100) * 42; job.stage = `Downloading source ${Math.floor(Number(m[1]))}%`; } },
       });
+      logYtDlpDiagnostics(stderr, "download");
       if (code !== 0) throw new HttpError(422, "source_unavailable", `The source couldn't be downloaded. ${String(stderr).split("\n").pop()?.slice(0, 140) || ""}`.trim());
       const files = (await readdir(job.dir)).filter((n) => n.startsWith("source."));
       if (!files.length) throw new HttpError(422, "source_unavailable", "The source produced no file.");
@@ -560,6 +580,9 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === "/v1/health" && request.method === "GET") {
     json(response, 200, {
       ok: true, version: VERSION, engine: `ffmpeg+${ytDlpAvailable ? "yt-dlp" : "none"}`,
+      ytDlpVersion,
+      youtubeClients: YT_DLP_YOUTUBE_CLIENTS,
+      verboseDiagnostics: YT_DLP_VERBOSE,
       cookiesLoaded: Boolean(YT_DLP_COOKIES_PATH),
       capabilities: { trim: true, platformSources: ytDlpAvailable, platforms: [...ENABLED_PLATFORMS], formats: ["mp4", "webm", "mkv", "m4a", "mp3"] },
       limits: { maxSourceMb: MAX_SOURCE_MB, maxOutputMb: MAX_OUTPUT_MB, maxDurationSeconds: MAX_DURATION_SECONDS, maxConcurrentJobs: MAX_CONCURRENT_JOBS },
@@ -644,5 +667,9 @@ const server = http.createServer(async (request, response) => {
   }
 });
 
-try { ytDlpAvailable = (await runProcess("yt-dlp", ["--version"], { timeoutMs: 15000 })).code === 0; } catch { ytDlpAvailable = false; }
+try {
+  const result = await runProcess("yt-dlp", ["--version"], { timeoutMs: 15000 });
+  ytDlpAvailable = result.code === 0;
+  ytDlpVersion = result.stdout.trim() || null;
+} catch { ytDlpAvailable = false; }
 server.listen(PORT, "0.0.0.0", () => console.log(`[dropvideo] media service ${VERSION} listening on ${PORT} (yt-dlp: ${ytDlpAvailable ? "ready" : "missing"})`));
