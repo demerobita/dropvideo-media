@@ -283,7 +283,7 @@ async function ytDlpJson(url) {
   const runAnalyze = (extraArgs = []) => runProcess(
     "yt-dlp",
     [...ytDlpArgsFor(url), ...extraArgs, "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
-    { timeoutMs: 75000, maxBytes: 12 * 1024 * 1024 },
+    { timeoutMs: 75000, maxBytes: 64 * 1024 * 1024 },
   );
   let { code, stdout, stderr } = await runAnalyze();
   logYtDlpDiagnostics(stderr, "analyze");
