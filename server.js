@@ -69,7 +69,7 @@ const YT_DLP_COOKIES_PATH = (() => {
   }
 })();
 
-function ytDlpArgsFor(urlOrHost) {
+function ytDlpArgsFor(urlOrHost, { skipCookies = false, playerClients = null } = {}) {
   let host = "";
   try { host = new URL(urlOrHost).hostname.toLowerCase(); } catch { host = String(urlOrHost || "").toLowerCase(); }
   const isYouTube = platformOf(host) === "youtube";
@@ -84,9 +84,9 @@ function ytDlpArgsFor(urlOrHost) {
   if (isYouTube) {
     // Use the long-lived local HTTP provider to avoid yt-dlp's 15-second
     // one-shot script startup timeout on cold or busy Render instances.
-    args.push("--extractor-args", `youtube:player_client=${YT_DLP_YOUTUBE_CLIENTS.join(",") || "mweb,tv,web_safari"}`);
+    args.push("--extractor-args", `youtube:player_client=${playerClients || YT_DLP_YOUTUBE_CLIENTS.join(",") || "mweb,tv,web_safari"}`);
     args.push("--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416");
-    if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
+    if (!skipCookies && YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
   }
   return args;
 }
@@ -280,15 +280,15 @@ function containerOf(formatName, kind) {
 }
 
 async function ytDlpJson(url) {
-  const runAnalyze = (extraArgs = []) => runProcess(
+  const runAnalyze = (opts) => runProcess(
     "yt-dlp",
-    [...ytDlpArgsFor(url), ...extraArgs, "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
+    [...ytDlpArgsFor(url, opts), "-J", "--no-playlist", "--no-warnings", "--no-progress", "--socket-timeout", "15", "--retries", "2", url],
     { timeoutMs: 75000, maxBytes: 64 * 1024 * 1024 },
   );
   let { code, stdout, stderr } = await runAnalyze();
   logYtDlpDiagnostics(stderr, "analyze");
   if (code !== 0 && /Requested format is not available/i.test(stderr || "")) {
-    ({ code, stdout, stderr } = await runAnalyze(["--extractor-args", "youtube:player_client=android_vr,web,tv,mweb"]));
+    ({ code, stdout, stderr } = await runAnalyze({ skipCookies: true, playerClients: "android_vr,ios,tv_simply" }));
     logYtDlpDiagnostics(stderr, "analyze-fallback");
   }
   if (code !== 0) {
@@ -301,7 +301,7 @@ async function ytDlpJson(url) {
   try { parsed = JSON.parse(stdout); } catch { throw new HttpError(502, "service_error", "The extractor returned an unreadable response."); }
   const maxHeight = Math.max(0, ...(Array.isArray(parsed?.formats) ? parsed.formats : []).map((f) => Number(f.height) || 0));
   if (maxHeight <= 360 && /youtu\.?be/i.test(url)) {
-    const retry = await runAnalyze(["--extractor-args", "youtube:player_client=android_vr,web,tv,mweb"]);
+    const retry = await runAnalyze({ skipCookies: true, playerClients: "android_vr,ios,tv_simply" });
     logYtDlpDiagnostics(retry.stderr, "analyze-hd-fallback");
     if (retry.code === 0) {
       try {
@@ -500,14 +500,21 @@ async function processJob(job) {
     let input;
     if (job.platform) {
       const selector = selectorFor(job.optionId);
-      const args = [...ytDlpArgsFor(job.url), "--no-playlist", "--no-warnings", "--newline", "--no-part", "-f", selector, "-o", path.join(job.dir, "source.%(ext)s")];
-      if (job.optionId === "a-best") args.push("-x", "--audio-format", "mp3");
-      args.push(job.url);
-      const { code, stderr } = await runProcess("yt-dlp", args, {
-        timeoutMs: 10 * 60000,
-        onLine: (line) => { const m = /\[download\]\s+(\d+(?:\.\d+)?)%/.exec(line); if (m) { job.progress = 12 + Math.min(1, Number(m[1]) / 100) * 42; job.stage = `Downloading source ${Math.floor(Number(m[1]))}%`; } },
-      });
+      const runDownload = (opts) => {
+        const args = [...ytDlpArgsFor(job.url, opts), "--no-playlist", "--no-warnings", "--newline", "--no-part", "-f", selector, "-o", path.join(job.dir, "source.%(ext)s")];
+        if (job.optionId === "a-best") args.push("-x", "--audio-format", "mp3");
+        args.push(job.url);
+        return runProcess("yt-dlp", args, {
+          timeoutMs: 10 * 60000,
+          onLine: (line) => { const m = /\[download\]\s+(\d+(?:\.\d+)?)%/.exec(line); if (m) { job.progress = 12 + Math.min(1, Number(m[1]) / 100) * 42; job.stage = `Downloading source ${Math.floor(Number(m[1]))}%`; } },
+        });
+      };
+      let { code, stderr } = await runDownload();
       logYtDlpDiagnostics(stderr, "download");
+      if (code !== 0 && /Requested format is not available/i.test(stderr || "")) {
+        ({ code, stderr } = await runDownload({ skipCookies: true, playerClients: "android_vr,ios,tv_simply" }));
+        logYtDlpDiagnostics(stderr, "download-fallback");
+      }
       if (code !== 0) throw new HttpError(422, "source_unavailable", `The source couldn't be downloaded. ${String(stderr).split("\n").pop()?.slice(0, 140) || ""}`.trim());
       const files = (await readdir(job.dir)).filter((n) => n.startsWith("source."));
       if (!files.length) throw new HttpError(422, "source_unavailable", "The source produced no file.");
