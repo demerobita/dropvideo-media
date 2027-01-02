@@ -42,6 +42,7 @@ const OPTION_PATTERN = /^(v-best|v-\d{3,4}|a-best)$/;
 const YT_DLP_PROXY = String(process.env.YTDLP_PROXY || "").trim();
 const YT_DLP_IMPERSONATE = String(process.env.YTDLP_IMPERSONATE || "").trim();
 const YT_DLP_VERBOSE = /^(1|true|yes)$/i.test(String(process.env.YTDLP_VERBOSE || ""));
+const YT_DLP_FORCE_IPV6 = /^(1|true|yes)$/i.test(String(process.env.YTDLP_FORCE_IPV6 || ""));
 const YT_DLP_YOUTUBE_CLIENTS = String(process.env.YTDLP_YOUTUBE_CLIENTS || "mweb,tv,web_safari")
   .split(",").map((client) => client.trim().toLowerCase()).filter((client) => /^[a-z0-9_]+$/.test(client));
 const YT_DLP_COOKIES_PATH = (() => {
@@ -78,6 +79,7 @@ function ytDlpArgsFor(urlOrHost, { skipCookies = false, playerClients = null } =
     "--js-runtimes", "node",
     "--remote-components", "ejs:github",
     ...(YT_DLP_VERBOSE ? ["--verbose"] : []),
+    ...(YT_DLP_FORCE_IPV6 ? ["--force-ipv6"] : []),
     ...(YT_DLP_PROXY ? ["--proxy", YT_DLP_PROXY] : []),
     ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
   ];
