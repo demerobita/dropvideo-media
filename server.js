@@ -297,7 +297,21 @@ async function ytDlpJson(url) {
     const msg = detail ? detail[1].slice(0, 160) : tail.slice(0, 160);
     throw new HttpError(422, "platform_unavailable", msg ? `The source refused this page: ${msg}` : "This page couldn't be read by the extractor.");
   }
-  try { return JSON.parse(stdout); } catch { throw new HttpError(502, "service_error", "The extractor returned an unreadable response."); }
+  let parsed;
+  try { parsed = JSON.parse(stdout); } catch { throw new HttpError(502, "service_error", "The extractor returned an unreadable response."); }
+  const maxHeight = Math.max(0, ...(Array.isArray(parsed?.formats) ? parsed.formats : []).map((f) => Number(f.height) || 0));
+  if (maxHeight <= 360 && /youtu\.?be/i.test(url)) {
+    const retry = await runAnalyze(["--extractor-args", "youtube:player_client=android_vr,web,tv,mweb"]);
+    logYtDlpDiagnostics(retry.stderr, "analyze-hd-fallback");
+    if (retry.code === 0) {
+      try {
+        const retryParsed = JSON.parse(retry.stdout);
+        const retryMax = Math.max(0, ...(Array.isArray(retryParsed?.formats) ? retryParsed.formats : []).map((f) => Number(f.height) || 0));
+        if (retryMax > maxHeight) return retryParsed;
+      } catch {}
+    }
+  }
+  return parsed;
 }
 
 function cachePreviewUrl(pageUrl, streamUrl) {
