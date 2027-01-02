@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { lookup } from "node:dns/promises";
 import { Readable } from "node:stream";
 
-const VERSION = "1.1.4";
+const VERSION = "1.1.5";
 const PORT = Number(process.env.PORT || 7860);
 const TOKEN = String(process.env.MEDIA_SERVICE_TOKEN || "");
 const MAX_SOURCE_MB = Number(process.env.MAX_SOURCE_MB || 1000);
@@ -82,10 +82,10 @@ function ytDlpArgsFor(urlOrHost) {
     ...(YT_DLP_IMPERSONATE ? ["--impersonate", YT_DLP_IMPERSONATE] : []),
   ];
   if (isYouTube) {
-    // mweb can use the bundled bgutil provider to obtain per-video PO tokens;
-    // tv and web_safari remain fallbacks when a source/client does not work.
+    // Use the long-lived local HTTP provider to avoid yt-dlp's 15-second
+    // one-shot script startup timeout on cold or busy Render instances.
     args.push("--extractor-args", `youtube:player_client=${YT_DLP_YOUTUBE_CLIENTS.join(",") || "mweb,tv,web_safari"}`);
-    args.push("--extractor-args", "youtubepot-bgutilscript:server_home=/opt/bgutil-ytdlp-pot-provider/server");
+    args.push("--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416");
     if (YT_DLP_COOKIES_PATH) args.push("--cookies", YT_DLP_COOKIES_PATH);
   }
   return args;
@@ -97,17 +97,40 @@ const analyzeCache = new Map();
 let activeJobs = 0;
 let ytDlpAvailable = false;
 let ytDlpVersion = null;
+let potProviderReady = false;
+let potProviderProcess = null;
 
 function logYtDlpDiagnostics(stderr, context) {
   if (!YT_DLP_VERBOSE) return;
   const lines = String(stderr || "").split(/\r?\n/);
   const safeLines = lines.filter((line) =>
-    /PO Token Providers:|Generating a (?:gvs|player) PO Token|PO Token Provider .*?(?:success|failed|error)|Requested format is not available|Sign in to confirm|HTTP Error 429|HTTP Error 403|nsig extraction failed/i.test(line));
+    /PO Token Providers:|Generating a (?:gvs|player) PO Token|PO Token Provider .*?(?:success|failed|error)|Requested format is not available|Sign in to confirm|HTTP Error 429|HTTP Error 403|nsig extraction failed|timed out after 15\.0 seconds/i.test(line));
   for (const line of safeLines.slice(-12)) {
     // Keep only fixed diagnostic phrases; never echo URLs, cookies, headers, or token values.
-    const safe = line.match(/(?:PO Token Providers:.*|Generating a (?:gvs|player) PO Token for [a-z0-9_ -]+ via [a-z0-9_.-]+|PO Token Provider [a-z0-9_.-]+ (?:success|failed|error)|Requested format is not available|Sign in to confirm|HTTP Error (?:429|403)|nsig extraction failed)/i)?.[0];
+    const safe = line.match(/(?:PO Token Providers:.*|Generating a (?:gvs|player) PO Token for [a-z0-9_ -]+ via [a-z0-9_.-]+|PO Token Provider [a-z0-9_.-]+ (?:success|failed|error)|Requested format is not available|Sign in to confirm|HTTP Error (?:429|403)|nsig extraction failed|timed out after 15\.0 seconds)/i)?.[0];
     if (safe) console.log(`[yt-dlp:${context}] ${safe.slice(0, 240)}`);
   }
+}
+
+async function startPotProvider() {
+  try {
+    potProviderProcess = spawn("node", ["build/main.js"], {
+      cwd: "/opt/bgutil-ytdlp-pot-provider/server",
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    potProviderProcess.on("error", () => { potProviderReady = false; });
+    potProviderProcess.on("exit", () => { potProviderReady = false; });
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (potProviderProcess.exitCode !== null) break;
+      try {
+        const response = await fetch("http://127.0.0.1:4416/ping", { signal: AbortSignal.timeout(1000) });
+        if (response.ok) { potProviderReady = true; return true; }
+      } catch { /* provider is still starting */ }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  } catch { /* report provider status and keep health endpoint available */ }
+  potProviderReady = false;
+  return false;
 }
 
 class HttpError extends Error {
@@ -583,6 +606,7 @@ const server = http.createServer(async (request, response) => {
       ytDlpVersion,
       youtubeClients: YT_DLP_YOUTUBE_CLIENTS,
       verboseDiagnostics: YT_DLP_VERBOSE,
+      poTokenProvider: { type: "bgutil-http", ready: potProviderReady },
       cookiesLoaded: Boolean(YT_DLP_COOKIES_PATH),
       capabilities: { trim: true, platformSources: ytDlpAvailable, platforms: [...ENABLED_PLATFORMS], formats: ["mp4", "webm", "mkv", "m4a", "mp3"] },
       limits: { maxSourceMb: MAX_SOURCE_MB, maxOutputMb: MAX_OUTPUT_MB, maxDurationSeconds: MAX_DURATION_SECONDS, maxConcurrentJobs: MAX_CONCURRENT_JOBS },
@@ -672,4 +696,6 @@ try {
   ytDlpAvailable = result.code === 0;
   ytDlpVersion = result.stdout.trim() || null;
 } catch { ytDlpAvailable = false; }
+const potReady = await startPotProvider();
+console.log(`[dropvideo] bgutil HTTP PO Token provider ${potReady ? "ready" : "not ready"}`);
 server.listen(PORT, "0.0.0.0", () => console.log(`[dropvideo] media service ${VERSION} listening on ${PORT} (yt-dlp: ${ytDlpAvailable ? "ready" : "missing"})`));

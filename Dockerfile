@@ -13,6 +13,7 @@ RUN apt-get update \
     python3-pip \
   && rm -rf /var/lib/apt/lists/* \
   && pip3 install --no-cache-dir --break-system-packages "yt-dlp[default,curl-cffi]==2026.12.12" "bgutil-ytdlp-pot-provider==2.0.2" \
+  && python3 -c "import pathlib,site; [p.unlink() for root in site.getsitepackages() for p in pathlib.Path(root,'yt_dlp_plugins','extractor').glob('getpot_bgutil_script.py')]" \
   && git clone --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil-ytdlp-pot-provider \
   && cd /opt/bgutil-ytdlp-pot-provider/server \
   && npm ci --include=dev \
